@@ -1,9 +1,25 @@
-/> build/
+# Python
 __pycache__/
 *.pyc
+*.pyo
 *.egg-info/
 dist/
+build/
+*.egg
 .venv/
 venv/
-*.json
 .env
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Project
+# State files are gitignored by design — each environment has its own
+*.json

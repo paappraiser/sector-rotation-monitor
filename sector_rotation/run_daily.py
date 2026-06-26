@@ -3,11 +3,13 @@
 run_daily.py — Standalone entry point for the Sector Rotation package.
 
 Workflow:
-  1. Download data once (core sectors + benchmarks + expanded ETF universe)
+  1. Download data via download_flow_data() (shared with flow_tracker.py)
   2. Run RotationMonitor.analyze()   -> 4 rotation signals
-  3. Run FlowTracker.analyze_flows() -> 40 ETF flow rankings
-  4. Print summary to stdout (cron-compatible)
-  5. Exit 0 on success
+  3. Run FlowTracker.analyze_flows() -> 70-ETF flow rankings
+  4. Detect alerts vs previous state
+  5. Print summary to stdout (cron-compatible)
+  6. Save state for next run
+  7. Exit 0 on success
 
 Usage:
   python -m sector_rotation.run_daily
@@ -18,6 +20,7 @@ import json
 import sys
 import warnings
 from datetime import datetime
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -29,7 +32,7 @@ from .rotation_monitor import (
     detect_rotation_alerts,
     ALL_DATA_TICKERS,
 )
-from .flow_tracker import FlowTracker, ALL_ETF_TICKERS
+from .flow_tracker import FlowTracker, ALL_ETF_TICKERS, download_flow_data
 
 
 def run() -> int:
@@ -41,29 +44,17 @@ def run() -> int:
     print("=" * 72)
 
     # --- Step 1: Download data ---
-    import yfinance as yf
-
     all_tickers = sorted(set(ALL_DATA_TICKERS + ALL_ETF_TICKERS))
-    print(f"\n[1/4] Downloading {len(all_tickers)} tickers...")
+    n_tickers = len(all_tickers)
+    print(f"\n[1/4] Downloading {n_tickers} tickers...")
 
-    raw = yf.download(
-        list(all_tickers),
-        start='2020-01-01',
-        progress=False,
-        auto_adjust=True,
-    )
+    data = download_flow_data(tickers=all_tickers, start='2020-01-01')
 
-    data = {}
-    for tkr in all_tickers:
-        try:
-            close = raw['Close'][tkr]
-            df = pd.DataFrame({'close': close}).dropna()
-            if len(df) > 60:
-                data[tkr] = df
-        except Exception:
-            pass
+    if len(data) < 10:
+        print(f"FATAL: Only got data for {len(data)} tickers (need >= 10)", file=sys.stderr)
+        return 1
 
-    print(f"      Downloaded data for {len(data)} tickers")
+    print(f"      Downloaded data for {len(data)} / {n_tickers} tickers")
 
     # --- Step 2: Rotation Monitor ---
     print("\n[2/4] Computing rotation signals...")
@@ -94,7 +85,7 @@ def run() -> int:
         )
 
     # --- Step 3: Flow Tracker ---
-    print("\n[3/4] Analyzing ETF flows (40 universe)...")
+    print("\n[3/4] Analyzing ETF flows (70-universe)...")
     tracker = FlowTracker()
     flows = tracker.analyze_flows(data)
 
@@ -137,18 +128,15 @@ def run() -> int:
     # --- Step 4: Alerts ---
     print("\n[4/4] Alert detection...")
 
-    # Load previous state if available (optional, for alert diffing)
-    state_file = None
-    try:
-        from pathlib import Path
-        state_file = Path.home() / '.hermes' / 'loops' / 'sector-rotation' / 'state.json'
-        if state_file.exists():
+    # Load previous state for alert diffing
+    state_file = Path.home() / '.hermes' / 'loops' / 'sector-rotation' / 'state.json'
+    previous_rotation: dict = {}
+    if state_file.exists():
+        try:
             previous = json.loads(state_file.read_text())
             previous_rotation = previous.get('last_rotation', previous)
-        else:
+        except (json.JSONDecodeError, OSError):
             previous_rotation = {}
-    except Exception:
-        previous_rotation = {}
 
     alerts = detect_rotation_alerts(rotation, previous_rotation)
 
@@ -164,20 +152,16 @@ def run() -> int:
     else:
         print(f"\n      No new alerts")
 
-    # Save state if path is available
-    if state_file:
-        try:
-            state_file.parent.mkdir(parents=True, exist_ok=True)
-            state = {
-                'updated_at': datetime.now().isoformat(),
-                'last_rotation': rotation,
-                'last_flows': flows,
-                'alerts': alerts,
-            }
-            state_file.write_text(json.dumps(state, indent=2, default=str))
-            print(f"\n      State saved to {state_file}")
-        except Exception:
-            pass  # State saving is optional, not critical
+    # Save state for next run
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state = {
+        'updated_at': datetime.now().isoformat(),
+        'last_rotation': rotation,
+        'last_flows': flows,
+        'alerts': alerts,
+    }
+    state_file.write_text(json.dumps(state, indent=2, default=str))
+    print(f"\n      State saved to {state_file}")
 
     # --- Final summary ---
     print("\n" + "=" * 72)
